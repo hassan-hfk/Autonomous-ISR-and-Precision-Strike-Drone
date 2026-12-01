@@ -1,13 +1,44 @@
-# Drone Upload-Picture Tracker
+# Autonomous ISR Drone: Find a Person from a Photo
 
-SiamFC has been replaced with MobileCLIP-S0. MobileCLIP is Apple's edge-device
-CLIP variant — small (~30 MB), fast on Jetson via TensorRT, and produces 512-dim
-L2-normalized embeddings. Crucially, embedding the whole batch of candidate
-detections in a single TensorRT call is way faster than SiamFC's per-patch loop.
+On-board target re-identification for an autonomous surveillance (ISR) drone. The operator uploads a single photo of a person; the drone's **Jetson Orin Nano** scans the live camera feed, finds that person among everyone in view, and locks on so the flight controller can follow them.
 
-## Build the MobileCLIP engine (one-time)
+It runs fully on the edge: **YOLOv8n** and Apple's **MobileCLIP-S0** image encoder are both compiled to **TensorRT FP16** engines, and every candidate in a frame is embedded in a single batched call.
 
-Export the model from the Apple `ml-mobileclip` package to ONNX first, then:
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    P[Uploaded target photo] --> E0[MobileCLIP-S0<br/>target embedding]
+    F[Live frame] --> Y[YOLOv8n TensorRT<br/>person detections]
+    Y --> C[Crop every candidate]
+    C --> E1[MobileCLIP-S0<br/>one batched TensorRT call]
+    E0 --> SIM
+    E1 --> SIM[Cosine similarity<br/>weight 0.55]
+    C --> H[HSV histogram<br/>Bhattacharyya, weight 0.30]
+    Y --> SP[Spatial coherence<br/>weight 0.15]
+    SIM --> FUSE[Fused score]
+    H --> FUSE
+    SP --> FUSE
+    FUSE -->|score > 0.55 for 3 frames| LOCK[Lock onto track ID]
+    LOCK -->|missing 8 frames| SEARCH[Back to search]
+```
+
+1. **Detect** every person in the frame with YOLOv8n.
+2. **Embed** all crops at once with MobileCLIP (dynamic batch 1 to 10), instead of one model call per crop.
+3. **Fuse** three cues: appearance embedding, colour histogram, and how close the candidate is to the last known position.
+4. **Lock** only after three consecutive frames agree, and drop the lock after eight frames without a match, which stops the target from jumping between similar-looking people.
+
+### Why MobileCLIP instead of SiamFC
+
+The first version used SiamFC, which needs one forward pass per candidate patch. MobileCLIP-S0 is about 30 MB, produces 512-dimensional normalised embeddings, and embeds the whole batch of candidates in one TensorRT call, which is much faster on the Jetson and gives more stable similarity scores.
+
+---
+
+## Build the MobileCLIP engine (one time)
+
+Export the image encoder from Apple's `ml-mobileclip` package to ONNX, then:
 
 ```bash
 trtexec --onnx=mobileclip_s0_image_encoder.onnx \
@@ -18,32 +49,35 @@ trtexec --onnx=mobileclip_s0_image_encoder.onnx \
         --maxShapes=images:10x3x256x256
 ```
 
-The dynamic shapes let us pass batches of any size from 1 to 10.
-
 ## Run
 
 ```bash
 python3 upload_picture_tracker.py
 ```
 
-## Files needed
+Needs `yolov8n.engine`, `mobileclip_s0_fp16.engine`, a `target.jpg` and a `test_footage.mp4` in the working directory. Settings are at the top of the script.
 
-- `yolov8n.engine` — YOLO TensorRT engine
-- `mobileclip_s0_fp16.engine` — MobileCLIP image encoder
-- `target.jpg`, `test_footage.mp4`
+| File | Purpose |
+|------|---------|
+| `upload_picture_tracker.py` | Detection, batched scoring, fusion and lock logic |
+| `mobileclip_embedder.py` | TensorRT wrapper for the MobileCLIP image encoder |
 
-## What changed from v0.2
+---
 
-- SiamFC removed entirely (file deleted)
-- New `mobileclip_embedder.py` with TensorRT wrapper
-- Main script uses batched embedding (one call per frame, not one per detection)
-- Fusion weights rebalanced: embed 0.55, hist 0.30, spatial 0.15
-- Score threshold raised to 0.55 (MobileCLIP scores trend higher)
-- Histogram comparison simplified to Bhattacharyya only (chi-square and
-  correlation were redundant)
+## Related repos
 
-## TODO
+This is the target-finding module of a larger drone system:
 
-- [ ] Sanity-check the FP16 engine output on real images
-- [ ] Look at confidence calibration — are similar people getting similar scores?
-- [ ] Click-track mode
+- [Drone-GCS-](https://github.com/hassan-hfk/Drone-GCS-): ground control station that uploads the target photo and shows tracker state
+- [Jetson_Orin_Nano_Trackers](https://github.com/hassan-hfk/Jetson_Orin_Nano_Trackers): classical-feature trackers and click-to-track
+- [Siamrpn-Webcam-Tracker](https://github.com/hassan-hfk/Siamrpn-Webcam-Tracker): click-to-track with SiamRPN
+
+## Roadmap
+
+- [ ] Validate FP16 engine output against the PyTorch model on real footage
+- [ ] Calibrate similarity scores across similar-looking people
+- [ ] Add click-to-track mode
+
+## Tech stack
+
+Python · YOLOv8 · MobileCLIP · TensorRT · ONNX · OpenCV · NVIDIA Jetson Orin Nano
