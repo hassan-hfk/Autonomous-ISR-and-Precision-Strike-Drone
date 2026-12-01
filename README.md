@@ -29,6 +29,11 @@ It runs fully on the edge: **YOLOv8n** and Apple's **MobileCLIP-S0** image encod
 
 ## Technical overview
 
+![Architecture: YOLOv8n and MobileCLIP-S0 on TensorRT, batched embedding, fused score and lock logic](docs/images/isr_reid_architecture.png)
+
+*On-board re-identification pipeline on the Jetson Orin Nano.*
+
+
 ### How it works
 
 ```mermaid
